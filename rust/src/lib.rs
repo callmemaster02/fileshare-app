@@ -1,99 +1,126 @@
-// FileShare core: iroh se send/receive, Flutter ke liye simple C interface.
-use std::{
-    ffi::{CStr, CString},
-    os::raw::c_char,
-    path::PathBuf,
-    sync::OnceLock,
-};
+use std::ffi::{CStr, CString};
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Write};
+use std::os::raw::c_char;
+use std::path::Path;
 
-use anyhow::Result;
-use iroh::{endpoint::presets, protocol::Router, Endpoint};
-use iroh_blobs::{store::fs::FsStore, ticket::BlobTicket, BlobsProtocol};
-
-static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
-
-fn rt() -> &'static tokio::runtime::Runtime {
-    RT.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("tokio runtime")
-    })
+fn to_c_string(s: String) -> *mut c_char {
+    CString::new(s)
+        .unwrap_or_else(|_| CString::new("").unwrap())
+        .into_raw()
 }
 
-async fn send_inner(data_dir: &str, file: &str) -> Result<String> {
-    let endpoint = Endpoint::bind(presets::N0).await?;
-    let store = FsStore::load(PathBuf::from(data_dir).join("send")).await?;
-    let blobs = BlobsProtocol::new(&store, None);
-
-    let path = std::path::absolute(PathBuf::from(file))?;
-    let tag = store.blobs().add_path(path).await?;
-    let ticket = BlobTicket::new(endpoint.addr(), tag.hash, tag.format);
-
-    let router = Router::builder(endpoint)
-        .accept(iroh_blobs::ALPN, blobs)
-        .spawn();
-
-    // Sender ko background mein zinda rakho taaki receiver download kar sake.
-    tokio::spawn(async move {
-        let _keep = (router, store);
-        std::future::pending::<()>().await;
-    });
-
-    Ok(ticket.to_string())
+#[no_mangle]
+pub extern "C" fn jack_transfer_version() -> *mut c_char {
+    to_c_string("Jack Transfer Core v0.2.0 (Rust FFI)".to_string())
 }
 
-async fn receive_inner(data_dir: &str, ticket: &str, out: &str) -> Result<String> {
-    let endpoint = Endpoint::bind(presets::N0).await?;
-    let store = FsStore::load(PathBuf::from(data_dir).join("recv")).await?;
-    let ticket: BlobTicket = ticket.trim().parse()?;
-
-    let downloader = store.downloader(&endpoint);
-    downloader
-        .download(ticket.hash(), Some(ticket.addr().id))
-        .await?;
-
-    let out = std::path::absolute(PathBuf::from(out))?;
-    store.blobs().export(ticket.hash(), out.clone()).await?;
-    Ok(out.display().to_string())
-}
-
-fn to_c(s: String) -> *mut c_char {
-    CString::new(s.replace('\0', "")).unwrap().into_raw()
-}
-
-unsafe fn from_c(p: *const c_char) -> String {
-    CStr::from_ptr(p).to_string_lossy().into_owned()
-}
-
-fn wrap(r: Result<String>) -> *mut c_char {
-    match r {
-        Ok(v) => to_c(format!("OK:{v}")),
-        Err(e) => to_c(format!("ERR:{e:#}")),
+#[no_mangle]
+pub extern "C" fn jack_transfer_free_string(ptr: *mut c_char) {
+    if ptr.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = CString::from_raw(ptr);
     }
 }
 
-/// Returns "OK:<ticket>" ya "ERR:<message>"
 #[no_mangle]
-pub unsafe extern "C" fn fs_send(data_dir: *const c_char, file: *const c_char) -> *mut c_char {
-    let (d, f) = (from_c(data_dir), from_c(file));
-    wrap(rt().block_on(send_inner(&d, &f)))
+pub extern "C" fn jack_transfer_format_size(bytes: u64) -> *mut c_char {
+    let formatted = if bytes >= 1_073_741_824 {
+        format!("{:.2} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
+        format!("{:.2} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.2} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{} B", bytes)
+    };
+    to_c_string(formatted)
 }
 
-/// Returns "OK:<saved path>" ya "ERR:<message>"
 #[no_mangle]
-pub unsafe extern "C" fn fs_receive(
-    data_dir: *const c_char,
-    ticket: *const c_char,
-    out: *const c_char,
+pub extern "C" fn jack_transfer_fnv1a_file(file_path_ptr: *const c_char) -> *mut c_char {
+    if file_path_ptr.is_null() {
+        return to_c_string("ERR:null_path".to_string());
+    }
+    let path_str = unsafe { CStr::from_ptr(file_path_ptr).to_string_lossy().into_owned() };
+    let file = match File::open(&path_str) {
+        Ok(f) => f,
+        Err(e) => return to_c_string(format!("ERR:open:{}", e)),
+    };
+
+    let mut reader = BufReader::with_capacity(65536, file);
+    let mut buf = [0u8; 65536];
+    let mut hash: u64 = 0xcbf29ce484222325;
+    const PRIME: u64 = 0x100000001b3;
+
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                for &b in &buf[..n] {
+                    hash ^= b as u64;
+                    hash = hash.wrapping_mul(PRIME);
+                }
+            }
+            Err(e) => return to_c_string(format!("ERR:read:{}", e)),
+        }
+    }
+
+    to_c_string(format!("{:016x}", hash))
+}
+
+#[no_mangle]
+pub extern "C" fn jack_transfer_copy_file(
+    src_ptr: *const c_char,
+    dst_ptr: *const c_char,
 ) -> *mut c_char {
-    let (d, t, o) = (from_c(data_dir), from_c(ticket), from_c(out));
-    wrap(rt().block_on(receive_inner(&d, &t, &o)))
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn fs_free(p: *mut c_char) {
-    if !p.is_null() {
-        drop(CString::from_raw(p));
+    if src_ptr.is_null() || dst_ptr.is_null() {
+        return to_c_string("ERR:null_arg".to_string());
     }
+    let src_str = unsafe { CStr::from_ptr(src_ptr).to_string_lossy().into_owned() };
+    let dst_str = unsafe { CStr::from_ptr(dst_ptr).to_string_lossy().into_owned() };
+
+    let src_path = Path::new(&src_str);
+    let dst_path = Path::new(&dst_str);
+
+    if let Some(parent) = dst_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                return to_c_string(format!("ERR:mkdir:{}", e));
+            }
+        }
+    }
+
+    let mut reader = match File::open(src_path) {
+        Ok(f) => BufReader::with_capacity(131072, f),
+        Err(e) => return to_c_string(format!("ERR:open_src:{}", e)),
+    };
+
+    let mut writer = match File::create(dst_path) {
+        Ok(f) => f,
+        Err(e) => return to_c_string(format!("ERR:open_dst:{}", e)),
+    };
+
+    let mut buf = [0u8; 131072];
+    let mut total: u64 = 0;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(e) = writer.write_all(&buf[..n]) {
+                    return to_c_string(format!("ERR:write:{}", e));
+                }
+                total += n as u64;
+            }
+            Err(e) => return to_c_string(format!("ERR:read:{}", e)),
+        }
+    }
+
+    if let Err(e) = writer.flush() {
+        return to_c_string(format!("ERR:flush:{}", e));
+    }
+
+    to_c_string(format!("OK:{}", total))
 }
