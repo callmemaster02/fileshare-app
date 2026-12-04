@@ -33,7 +33,7 @@ jobs:
           tool: cargo-ndk
 
       - name: Create Android project files
-        run: flutter create --platforms-android --org com.fileshare --project-name fileshare_app .
+        run: flutter create --platforms=android --org com.fileshare --project-name fileshare_app .
 
       - name: Force compileSdk 36 in app gradle
         run: |
