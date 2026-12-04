@@ -34,14 +34,32 @@ jobs:
 
       - name: Create Android project files
         run: flutter create --platforms=android --org com.fileshare --project-name fileshare_app .
-      - name: Set compileSdk to 36 for plugins
+      - name: Set compileSdk to 37 for plugins
         run: |
-          if [ -f android/app/build.gradle ]; then
-            sed -i 's/compileSdk[[:space:]]*=[[:space:]]*flutter.compileSdkVersion/compileSdk = 36/g' android/app/build.gradle
-            sed -i 's/compileSdkVersion[[:space:]]*flutter.compileSdkVersion/compileSdkVersion 36/g' android/app/build.gradle
-            sed -i 's/compileSdk[[:space:]]*[0-9]\+/compileSdk = 36/g' android/app/build.gradle
-            sed -i 's/compileSdkVersion[[:space:]]*[0-9]\+/compileSdkVersion 36/g' android/app/build.gradle
-          fi
+          python3 - <<'EOF'
+          import glob, re
+
+          for path in glob.glob("android/**/build.gradle*", recursive=True):
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              new_text = re.sub(r'(compileSdk(?:Version)?\s*=?\s*)[A-Za-z0-9_.-]+', r'\g<1>37', text)
+              if new_text != text:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(new_text)
+                  print("Updated:", path)
+
+          props_path = "android/gradle.properties"
+          try:
+              with open(props_path, "r", encoding="utf-8") as f:
+                  props = f.read()
+              new_props = re.sub(r'(compileSdkVersion\s*=\s*)[0-9]+', r'\g<1>37', props)
+              if new_props != props:
+                  with open(props_path, "w", encoding="utf-8") as f:
+                      f.write(new_props)
+                  print("Updated:", props_path)
+          except FileNotFoundError:
+              pass
+          EOF
           if [ -f android/app/build.gradle.kts ]; then
             sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/g' android/app/build.gradle.kts
             sed -i 's/compileSdk = [0-9]\+/compileSdk = 36/g' android/app/build.gradle.kts
