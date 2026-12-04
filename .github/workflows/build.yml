@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Jack Transfer APK
 
 on:
   push:
@@ -33,10 +33,30 @@ jobs:
           tool: cargo-ndk
 
       - name: Create Android project files
-        run: flutter create --platforms=android --org com.fileshare --project-name fileshare_app .
+        run: flutter create --platforms=android --org com.jacktransfer --project-name jack_transfer .
 
-      - name: Allow internet permission
-        run: sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/g' android/app/src/main/AndroidManifest.xml
+      - name: Configure Android permissions and cleartext traffic
+        run: |
+          python3 - <<'EOF'
+          import pathlib
+
+          manifest = pathlib.Path("android/app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              txt = manifest.read_text(encoding="utf-8")
+              perms = [
+                  '<uses-permission android:name="android.permission.INTERNET"/>',
+                  '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>',
+                  '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>',
+              ]
+              insert_perms = "\n    ".join(p for p in perms if p not in txt)
+              if insert_perms and "<application" in txt:
+                  txt = txt.replace("<application", f"{insert_perms}\n    <application", 1)
+
+              if "android:usesCleartextTraffic=" not in txt and "<application" in txt:
+                  txt = txt.replace("<application", '<application android:usesCleartextTraffic="true"', 1)
+
+              manifest.write_text(txt, encoding="utf-8")
+          EOF
 
       - name: Build Rust core
         working-directory: rust
@@ -45,22 +65,34 @@ jobs:
       - name: Flutter pub get
         run: flutter pub get
 
-      - name: Set compileSdk to 36
+      - name: Configure compileSdk 36 for app and plugins
         run: |
           python3 - <<'EOF'
           import pathlib, re
 
           for p in pathlib.Path("android").rglob("build.gradle*"):
               txt = p.read_text(encoding="utf-8")
-              # Replace compileSdk = ... or compileSdk ... or compileSdkVersion ...
-              txt2 = re.sub(r'(\bcompileSdk(?:Version)?\b\s*(?:=|\s)\s*)[^\s\n;]+', r'\g<1>36', txt)
-              # Also handle flutter.compileSdkVersion if written differently
-              txt2 = txt2.replace("flutter.compileSdkVersion", "36")
-              p.write_text(txt2, encoding="utf-8")
-              print("=== UPDATED:", p)
-              for i, line in enumerate(txt2.splitlines(), 1):
-                  if "sdk" in line.lower() or "compile" in line.lower():
-                      print(f"  {i}: {line}")
+              updated = re.sub(r'(\bcompileSdk(?:Version)?\b\s*(?:=|:|\s)\s*)[^\s\n;]+', r'\g<1>36', txt)
+              updated = updated.replace("flutter.compileSdkVersion", "36")
+              if updated != txt:
+                  p.write_text(updated, encoding="utf-8")
+
+          root_gradle = pathlib.Path("android/build.gradle")
+          hook = """
+subprojects { subproject ->
+    subproject.afterEvaluate {
+        if (subproject.hasProperty("android")) {
+            subproject.android {
+                compileSdk 36
+            }
+        }
+    }
+}
+"""
+          if root_gradle.exists():
+              r = root_gradle.read_text(encoding="utf-8")
+              if "subproject.afterEvaluate" not in r:
+                  root_gradle.write_text(r + hook, encoding="utf-8")
           EOF
 
       - name: Flutter build apk
@@ -68,5 +100,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fileshare-apk
+          name: jack-transfer-apk
           path: build/app/outputs/flutter-apk/app-release.apk
