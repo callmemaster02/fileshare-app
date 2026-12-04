@@ -1,126 +1,98 @@
-use std::ffi::{CStr, CString};
-use std::fs::{self, File};
-use std::io::{BufReader, Read, Write};
-use std::os::raw::c_char;
-use std::path::Path;
+import 'dart:ffi' as ffi;
+import 'dart:io';
+import 'package:ffi/ffi.dart';
 
-fn to_c_string(s: String) -> *mut c_char {
-    CString::new(s)
-        .unwrap_or_else(|_| CString::new("").unwrap())
-        .into_raw()
-}
+typedef _VersionNative = ffi.Pointer<Utf8> Function();
+typedef _VersionDart = ffi.Pointer<Utf8> Function();
 
-#[no_mangle]
-pub extern "C" fn jack_transfer_version() -> *mut c_char {
-    to_c_string("Jack Transfer Core v0.2.0 (Rust FFI)".to_string())
-}
+typedef _FreeStringNative = ffi.Void Function(ffi.Pointer<Utf8>);
+typedef _FreeStringDart = void Function(ffi.Pointer<Utf8>);
 
-#[no_mangle]
-pub extern "C" fn jack_transfer_free_string(ptr: *mut c_char) {
-    if ptr.is_null() {
-        return;
-    }
-    unsafe {
-        let _ = CString::from_raw(ptr);
-    }
-}
+typedef _FormatSizeNative = ffi.Pointer<Utf8> Function(ffi.Uint64);
+typedef _FormatSizeDart = ffi.Pointer<Utf8> Function(int);
 
-#[no_mangle]
-pub extern "C" fn jack_transfer_format_size(bytes: u64) -> *mut c_char {
-    let formatted = if bytes >= 1_073_741_824 {
-        format!("{:.2} GB", bytes as f64 / 1_073_741_824.0)
-    } else if bytes >= 1_048_576 {
-        format!("{:.2} MB", bytes as f64 / 1_048_576.0)
-    } else if bytes >= 1024 {
-        format!("{:.2} KB", bytes as f64 / 1024.0)
+typedef _PathOpNative = ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>);
+typedef _PathOpDart = ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>);
+
+typedef _CopyFileNative = ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>);
+typedef _CopyFileDart = ffi.Pointer<Utf8> Function(ffi.Pointer<Utf8>, ffi.Pointer<Utf8>);
+
+class RustBridge {
+  static ffi.DynamicLibrary? _lib;
+
+  static ffi.DynamicLibrary _open() {
+    if (_lib != null) return _lib!;
+    if (Platform.isAndroid || Platform.isLinux) {
+      _lib = ffi.DynamicLibrary.open('libjack_transfer_core.so');
+    } else if (Platform.isMacOS) {
+      _lib = ffi.DynamicLibrary.open('libjack_transfer_core.dylib');
+    } else if (Platform.isWindows) {
+      _lib = ffi.DynamicLibrary.open('jack_transfer_core.dll');
     } else {
-        format!("{} B", bytes)
-    };
-    to_c_string(formatted)
-}
-
-#[no_mangle]
-pub extern "C" fn jack_transfer_fnv1a_file(file_path_ptr: *const c_char) -> *mut c_char {
-    if file_path_ptr.is_null() {
-        return to_c_string("ERR:null_path".to_string());
+      throw UnsupportedError('Unsupported platform');
     }
-    let path_str = unsafe { CStr::from_ptr(file_path_ptr).to_string_lossy().into_owned() };
-    let file = match File::open(&path_str) {
-        Ok(f) => f,
-        Err(e) => return to_c_string(format!("ERR:open:{}", e)),
-    };
+    return _lib!;
+  }
 
-    let mut reader = BufReader::with_capacity(65536, file);
-    let mut buf = [0u8; 65536];
-    let mut hash: u64 = 0xcbf29ce484222325;
-    const PRIME: u64 = 0x100000001b3;
-
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                for &b in &buf[..n] {
-                    hash ^= b as u64;
-                    hash = hash.wrapping_mul(PRIME);
-                }
-            }
-            Err(e) => return to_c_string(format!("ERR:read:{}", e)),
-        }
+  static String _consumeAndFree(ffi.Pointer<Utf8> ptr) {
+    final freeFn =
+        _open().lookupFunction<_FreeStringNative, _FreeStringDart>('jack_transfer_free_string');
+    try {
+      return ptr.toDartString();
+    } finally {
+      freeFn(ptr);
     }
+  }
 
-    to_c_string(format!("{:016x}", hash))
-}
-
-#[no_mangle]
-pub extern "C" fn jack_transfer_copy_file(
-    src_ptr: *const c_char,
-    dst_ptr: *const c_char,
-) -> *mut c_char {
-    if src_ptr.is_null() || dst_ptr.is_null() {
-        return to_c_string("ERR:null_arg".to_string());
+  static String getVersion() {
+    try {
+      final fn =
+          _open().lookupFunction<_VersionNative, _VersionDart>('jack_transfer_version');
+      return _consumeAndFree(fn());
+    } catch (e) {
+      return 'Rust FFI unavailable ($e)';
     }
-    let src_str = unsafe { CStr::from_ptr(src_ptr).to_string_lossy().into_owned() };
-    let dst_str = unsafe { CStr::from_ptr(dst_ptr).to_string_lossy().into_owned() };
+  }
 
-    let src_path = Path::new(&src_str);
-    let dst_path = Path::new(&dst_str);
-
-    if let Some(parent) = dst_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                return to_c_string(format!("ERR:mkdir:{}", e));
-            }
-        }
+  static String formatBytes(int bytes) {
+    try {
+      final fn =
+          _open().lookupFunction<_FormatSizeNative, _FormatSizeDart>('jack_transfer_format_size');
+      return _consumeAndFree(fn(bytes < 0 ? 0 : bytes));
+    } catch (_) {
+      return '$bytes B';
     }
+  }
 
-    let mut reader = match File::open(src_path) {
-        Ok(f) => BufReader::with_capacity(131072, f),
-        Err(e) => return to_c_string(format!("ERR:open_src:{}", e)),
-    };
-
-    let mut writer = match File::create(dst_path) {
-        Ok(f) => f,
-        Err(e) => return to_c_string(format!("ERR:open_dst:{}", e)),
-    };
-
-    let mut buf = [0u8; 131072];
-    let mut total: u64 = 0;
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Err(e) = writer.write_all(&buf[..n]) {
-                    return to_c_string(format!("ERR:write:{}", e));
-                }
-                total += n as u64;
-            }
-            Err(e) => return to_c_string(format!("ERR:read:{}", e)),
-        }
+  static String hashFile(String filePath) {
+    try {
+      final fn =
+          _open().lookupFunction<_PathOpNative, _PathOpDart>('jack_transfer_fnv1a_file');
+      final cPath = filePath.toNativeUtf8();
+      try {
+        return _consumeAndFree(fn(cPath));
+      } finally {
+        malloc.free(cPath);
+      }
+    } catch (e) {
+      return 'ERR:$e';
     }
+  }
 
-    if let Err(e) = writer.flush() {
-        return to_c_string(format!("ERR:flush:{}", e));
+  static String copyFile(String srcPath, String dstPath) {
+    try {
+      final fn =
+          _open().lookupFunction<_CopyFileNative, _CopyFileDart>('jack_transfer_copy_file');
+      final cSrc = srcPath.toNativeUtf8();
+      final cDst = dstPath.toNativeUtf8();
+      try {
+        return _consumeAndFree(fn(cSrc, cDst));
+      } finally {
+        malloc.free(cSrc);
+        malloc.free(cDst);
+      }
+    } catch (e) {
+      return 'ERR:$e';
     }
-
-    to_c_string(format!("OK:{}", total))
+  }
 }
