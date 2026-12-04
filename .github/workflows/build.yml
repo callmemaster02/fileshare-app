@@ -35,18 +35,6 @@ jobs:
       - name: Create Android project files
         run: flutter create --platforms=android --org com.fileshare --project-name fileshare_app .
 
-      - name: Force compileSdk 36 in app gradle
-        run: |
-          python3 - <<'EOF'
-          import pathlib, re
-
-          for p in pathlib.Path("android/app").glob("build.gradle*"):
-              text = p.read_text(encoding="utf-8")
-              text = re.sub(r'(^\s*compileSdk(?:Version)?\s*(?:=|\s)\s*).+$', r'\g<1>36', text, flags=re.MULTILINE)
-              p.write_text(text, encoding="utf-8")
-              print("Updated:", p)
-          EOF
-
       - name: Allow internet permission
         run: sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/g' android/app/src/main/AndroidManifest.xml
 
@@ -56,23 +44,27 @@ jobs:
 
       - name: Flutter pub get
         run: flutter pub get
-      - name: Force compileSdk 36 after pub get
+
+      - name: Set compileSdk to 36
         run: |
           python3 - <<'EOF'
           import pathlib, re
 
           for p in pathlib.Path("android").rglob("build.gradle*"):
-              s = p.read_text(encoding="utf-8")
-              s = re.sub(r'(compileSdk(?:Version)?\s*(?:=|\s)\s*)[^\s\n;]+', r'\g<1>36', s)
-              p.write_text(s, encoding="utf-8")
+              text = p.read_text(encoding="utf-8")
+              text = re.sub(r'(compileSdk(?:Version)?\s*(?:=|\s)\s*)[^\s\n;]+', r'\g<1>36', text)
+              text = re.sub(r'(targetSdk(?:Version)?\s*(?:=|\s)\s*)[^\s\n;]+', r'\g<1>36', text)
+              p.write_text(text, encoding="utf-8")
               print("Updated:", p)
 
           gp = pathlib.Path("android/gradle.properties")
           if gp.exists():
               g = gp.read_text(encoding="utf-8")
               g = re.sub(r'(compileSdkVersion\s*=\s*)\d+', r'\g<1>36', g)
+              g = re.sub(r'(targetSdkVersion\s*=\s*)\d+', r'\g<1>36', g)
               gp.write_text(g, encoding="utf-8")
           EOF
+
       - name: Flutter build apk
         run: flutter build apk --release --target-platform android-arm64
 
