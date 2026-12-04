@@ -1,349 +1,126 @@
-import 'dart:ffi';
-import 'dart:io';
-import 'dart:isolate';
+use std::ffi::{CStr, CString};
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Write};
+use std::os::raw::c_char;
+use std::path::Path;
 
-import 'package:ffi/ffi.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:qr_flutter/qr_flutter.dart';
-
-// ---------- Rust core (FFI) ----------
-typedef _Str2 = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
-typedef _Str3 = Pointer<Utf8> Function(
-    Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
-typedef _FreeN = Void Function(Pointer<Utf8>);
-typedef _FreeD = void Function(Pointer<Utf8>);
-
-DynamicLibrary _open() => DynamicLibrary.open('libfileshare_core.so');
-
-String _nativeSend(String dir, String file) {
-  final lib = _open();
-  final f = lib.lookupFunction<_Str2, _Str2>('fs_send');
-  final free = lib.lookupFunction<_FreeN, _FreeD>('fs_free');
-  final a = dir.toNativeUtf8(), b = file.toNativeUtf8();
-  final r = f(a, b);
-  final s = r.toDartString();
-  free(r);
-  calloc.free(a);
-  calloc.free(b);
-  return s;
+fn to_c_string(s: String) -> *mut c_char {
+    CString::new(s)
+        .unwrap_or_else(|_| CString::new("").unwrap())
+        .into_raw()
 }
 
-String _nativeReceive(String dir, String ticket, String out) {
-  final lib = _open();
-  final f = lib.lookupFunction<_Str3, _Str3>('fs_receive');
-  final free = lib.lookupFunction<_FreeN, _FreeD>('fs_free');
-  final a = dir.toNativeUtf8(),
-      b = ticket.toNativeUtf8(),
-      c = out.toNativeUtf8();
-  final r = f(a, b, c);
-  final s = r.toDartString();
-  free(r);
-  calloc.free(a);
-  calloc.free(b);
-  calloc.free(c);
-  return s;
+#[no_mangle]
+pub extern "C" fn jack_transfer_version() -> *mut c_char {
+    to_c_string("Jack Transfer Core v0.2.0 (Rust FFI)".to_string())
 }
 
-// ---------- Theme ----------
-const bg = Color(0xFF070B16);
-const ink = Color(0xFFE8ECF8);
-const muted = Color(0xFF9AA6C4);
-const cyan = Color(0xFF22D3EE);
-const violet = Color(0xFFA78BFA);
-const green = Color(0xFF34D399);
-
-void main() => runApp(const FileShareApp());
-
-class FileShareApp extends StatelessWidget {
-  const FileShareApp({super.key});
-  @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'FileShare',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData.dark().copyWith(
-          scaffoldBackgroundColor: bg,
-          colorScheme: const ColorScheme.dark(primary: cyan),
-        ),
-        home: const HomeScreen(),
-      );
-}
-
-class Backdrop extends StatelessWidget {
-  final Widget child;
-  const Backdrop({super.key, required this.child});
-  @override
-  Widget build(BuildContext context) => Container(
-        decoration: const BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(0.9, -1.0),
-            radius: 1.2,
-            colors: [Color(0x598B5CF6), bg],
-          ),
-        ),
-        child: SafeArea(
-            child: Padding(padding: const EdgeInsets.all(20), child: child)),
-      );
-}
-
-class Glass extends StatelessWidget {
-  final Widget child;
-  const Glass({super.key, required this.child});
-  @override
-  Widget build(BuildContext context) => Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.05),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0x3378C8FF)),
-        ),
-        child: child,
-      );
-}
-
-class NeonButton extends StatelessWidget {
-  final String label;
-  final VoidCallback? onTap;
-  final bool outlined;
-  const NeonButton(this.label, {super.key, this.onTap, this.outlined = false});
-  @override
-  Widget build(BuildContext context) => InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Opacity(
-          opacity: onTap == null ? 0.5 : 1,
-          child: Container(
-            height: 58,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              gradient: outlined
-                  ? null
-                  : const LinearGradient(colors: [cyan, violet]),
-              borderRadius: BorderRadius.circular(16),
-              border: outlined ? Border.all(color: cyan, width: 1.5) : null,
-              boxShadow: outlined
-                  ? null
-                  : const [BoxShadow(color: Color(0x7322D3EE), blurRadius: 24)],
-            ),
-            child: Text(label,
-                style: TextStyle(
-                    color: outlined ? cyan : const Color(0xFF050816),
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.2,
-                    fontSize: 16)),
-          ),
-        ),
-      );
-}
-
-// ---------- Screens ----------
-class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key});
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        body: Backdrop(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('FILESHARE',
-                style: TextStyle(
-                    fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: 2)),
-            const SizedBox(height: 4),
-            const Text('Fast. Encrypted. Peer to peer.',
-                style: TextStyle(color: muted)),
-            const SizedBox(height: 24),
-            Row(children: [
-              Expanded(
-                  child: NeonButton('SEND',
-                      onTap: () => Navigator.push(context,
-                          MaterialPageRoute(builder: (_) => const SendScreen())))),
-              const SizedBox(width: 12),
-              Expanded(
-                  child: NeonButton('RECEIVE',
-                      outlined: true,
-                      onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (_) => const ReceiveScreen())))),
-            ]),
-            const SizedBox(height: 24),
-            const Glass(
-                child: Text(
-                    'Connection: Auto\nLocal Wi-Fi pehle, phir Internet (relay fallback). End-to-end encrypted.',
-                    style: TextStyle(color: muted, height: 1.4))),
-          ]),
-        ),
-      );
-}
-
-class SendScreen extends StatefulWidget {
-  const SendScreen({super.key});
-  @override
-  State<SendScreen> createState() => _SendScreenState();
-}
-
-class _SendScreenState extends State<SendScreen> {
-  String? file;
-  String? ticket;
-  String? error;
-  bool busy = false;
-
-  Future<void> pick() async {
-    final r = await FilePicker.platform.pickFiles();
-    if (r != null && r.files.single.path != null) {
-      setState(() {
-        file = r.files.single.path;
-        ticket = null;
-        error = null;
-      });
+#[no_mangle]
+pub extern "C" fn jack_transfer_free_string(ptr: *mut c_char) {
+    if ptr.is_null() {
+        return;
     }
-  }
-
-  Future<void> start() async {
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    final dir = (await getApplicationSupportDirectory()).path;
-    final f = file!;
-    final res = await Isolate.run(() => _nativeSend(dir, f));
-    setState(() {
-      busy = false;
-      if (res.startsWith('OK:')) {
-        ticket = res.substring(3);
-      } else {
-        error = res;
-      }
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(backgroundColor: Colors.transparent, title: const Text('SEND')),
-        body: Backdrop(
-          child: SingleChildScrollView(
-            child: Column(children: [
-              Glass(
-                  child: Text(file == null ? 'Koi file nahi chuni' : file!.split('/').last,
-                      style: const TextStyle(fontWeight: FontWeight.w700))),
-              const SizedBox(height: 12),
-              NeonButton('FILE CHUNO', outlined: true, onTap: busy ? null : pick),
-              const SizedBox(height: 12),
-              NeonButton(busy ? 'TAYYAR HO RAHA HAI...' : 'TICKET BANAO',
-                  onTap: (file == null || busy) ? null : start),
-              if (busy) ...[
-                const SizedBox(height: 16),
-                const LinearProgressIndicator(color: cyan),
-                const SizedBox(height: 8),
-                const Text('Badi file mein time lagta hai (hash ban raha hai).',
-                    style: TextStyle(color: muted)),
-              ],
-              if (error != null) ...[
-                const SizedBox(height: 16),
-                Glass(child: Text(error!, style: const TextStyle(color: Color(0xFFFDA4AF)))),
-              ],
-              if (ticket != null) ...[
-                const SizedBox(height: 16),
-                Glass(
-                    child: Column(children: [
-                  const Text('Receiver ko ye ticket do. App khula rakho.',
-                      style: TextStyle(color: green, fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 12),
-                  Container(
-                      color: Colors.white,
-                      padding: const EdgeInsets.all(8),
-                      child: QrImageView(data: ticket!, size: 200)),
-                  const SizedBox(height: 12),
-                  SelectableText(ticket!,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 11, color: cyan)),
-                  const SizedBox(height: 12),
-                  NeonButton('COPY TICKET',
-                      outlined: true,
-                      onTap: () => Clipboard.setData(ClipboardData(text: ticket!))),
-                ])),
-              ],
-            ]),
-          ),
-        ),
-      );
+    unsafe {
+        let _ = CString::from_raw(ptr);
+    }
 }
 
-class ReceiveScreen extends StatefulWidget {
-  const ReceiveScreen({super.key});
-  @override
-  State<ReceiveScreen> createState() => _ReceiveScreenState();
+#[no_mangle]
+pub extern "C" fn jack_transfer_format_size(bytes: u64) -> *mut c_char {
+    let formatted = if bytes >= 1_073_741_824 {
+        format!("{:.2} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
+        format!("{:.2} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.2} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{} B", bytes)
+    };
+    to_c_string(formatted)
 }
 
-class _ReceiveScreenState extends State<ReceiveScreen> {
-  final ticketCtl = TextEditingController();
-  final nameCtl = TextEditingController(text: 'received_file.txt');
-  bool busy = false;
-  String? result;
-  bool ok = false;
+#[no_mangle]
+pub extern "C" fn jack_transfer_fnv1a_file(file_path_ptr: *const c_char) -> *mut c_char {
+    if file_path_ptr.is_null() {
+        return to_c_string("ERR:null_path".to_string());
+    }
+    let path_str = unsafe { CStr::from_ptr(file_path_ptr).to_string_lossy().into_owned() };
+    let file = match File::open(&path_str) {
+        Ok(f) => f,
+        Err(e) => return to_c_string(format!("ERR:open:{}", e)),
+    };
 
-  Future<void> paste() async {
-    final d = await Clipboard.getData('text/plain');
-    if (d?.text != null) setState(() => ticketCtl.text = d!.text!.trim());
-  }
+    let mut reader = BufReader::with_capacity(65536, file);
+    let mut buf = [0u8; 65536];
+    let mut hash: u64 = 0xcbf29ce484222325;
+    const PRIME: u64 = 0x100000001b3;
 
-  Future<void> start() async {
-    setState(() {
-      busy = true;
-      result = null;
-    });
-    final data = (await getApplicationSupportDirectory()).path;
-    final save = (await getExternalStorageDirectory())?.path ?? data;
-    final out = '$save/${nameCtl.text.trim()}';
-    final t = ticketCtl.text.trim();
-    final res = await Isolate.run(() => _nativeReceive(data, t, out));
-    setState(() {
-      busy = false;
-      ok = res.startsWith('OK:');
-      result = ok ? 'Ho gaya! File saved:\n${res.substring(3)}' : res;
-    });
-  }
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                for &b in &buf[..n] {
+                    hash ^= b as u64;
+                    hash = hash.wrapping_mul(PRIME);
+                }
+            }
+            Err(e) => return to_c_string(format!("ERR:read:{}", e)),
+        }
+    }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(backgroundColor: Colors.transparent, title: const Text('RECEIVE')),
-        body: Backdrop(
-          child: SingleChildScrollView(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text('TICKET', style: TextStyle(color: cyan, fontWeight: FontWeight.w700, letterSpacing: 2)),
-              const SizedBox(height: 8),
-              TextField(
-                controller: ticketCtl,
-                maxLines: 4,
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-                decoration: const InputDecoration(
-                    hintText: 'blob... (sender ka ticket)',
-                    border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 8),
-              NeonButton('PASTE', outlined: true, onTap: paste),
-              const SizedBox(height: 16),
-              const Text('SAVE AS', style: TextStyle(color: cyan, fontWeight: FontWeight.w700, letterSpacing: 2)),
-              const SizedBox(height: 8),
-              TextField(
-                controller: nameCtl,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-              ),
-              const SizedBox(height: 16),
-              NeonButton(busy ? 'DOWNLOAD HO RAHA HAI...' : 'START DOWNLOAD',
-                  onTap: busy ? null : start),
-              if (busy) ...[
-                const SizedBox(height: 16),
-                const LinearProgressIndicator(color: cyan),
-              ],
-              if (result != null) ...[
-                const SizedBox(height: 16),
-                Glass(
-                    child: SelectableText(result!,
-                        style: TextStyle(color: ok ? green : const Color(0xFFFDA4AF)))),
-              ],
-            ]),
-          ),
-        ),
-      );
+    to_c_string(format!("{:016x}", hash))
+}
+
+#[no_mangle]
+pub extern "C" fn jack_transfer_copy_file(
+    src_ptr: *const c_char,
+    dst_ptr: *const c_char,
+) -> *mut c_char {
+    if src_ptr.is_null() || dst_ptr.is_null() {
+        return to_c_string("ERR:null_arg".to_string());
+    }
+    let src_str = unsafe { CStr::from_ptr(src_ptr).to_string_lossy().into_owned() };
+    let dst_str = unsafe { CStr::from_ptr(dst_ptr).to_string_lossy().into_owned() };
+
+    let src_path = Path::new(&src_str);
+    let dst_path = Path::new(&dst_str);
+
+    if let Some(parent) = dst_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                return to_c_string(format!("ERR:mkdir:{}", e));
+            }
+        }
+    }
+
+    let mut reader = match File::open(src_path) {
+        Ok(f) => BufReader::with_capacity(131072, f),
+        Err(e) => return to_c_string(format!("ERR:open_src:{}", e)),
+    };
+
+    let mut writer = match File::create(dst_path) {
+        Ok(f) => f,
+        Err(e) => return to_c_string(format!("ERR:open_dst:{}", e)),
+    };
+
+    let mut buf = [0u8; 131072];
+    let mut total: u64 = 0;
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(e) = writer.write_all(&buf[..n]) {
+                    return to_c_string(format!("ERR:write:{}", e));
+                }
+                total += n as u64;
+            }
+            Err(e) => return to_c_string(format!("ERR:read:{}", e)),
+        }
+    }
+
+    if let Err(e) = writer.flush() {
+        return to_c_string(format!("ERR:flush:{}", e));
+    }
+
+    to_c_string(format!("OK:{}", total))
 }
