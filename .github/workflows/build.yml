@@ -2,11 +2,11 @@ name: Build Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [ "main" ]
   workflow_dispatch:
 
 jobs:
-  apk:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,8 +33,9 @@ jobs:
           tool: cargo-ndk
 
       - name: Create Android project files
-        run: flutter create --platforms=android --org com.fileshare --project-name fileshare_app .
-      - - name: Force compileSdk 36 in app gradle
+        run: flutter create --platforms-android --org com.fileshare --project-name fileshare_app .
+
+      - name: Force compileSdk 36 in app gradle
         run: |
           python3 - <<'EOF'
           import pathlib, re
@@ -45,16 +46,19 @@ jobs:
               p.write_text(text, encoding="utf-8")
               print("Updated:", p)
           EOF
+
       - name: Allow internet permission
-        run: sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+        run: sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <application/g' android/app/src/main/AndroidManifest.xml
 
       - name: Build Rust core
         working-directory: rust
         run: cargo ndk -t arm64-v8a -o ../android/app/src/main/jniLibs build --release
 
-      - run: flutter pub get
+      - name: Flutter pub get
+        run: flutter pub get
 
-      - run: flutter build apk --release --target-platform android-arm64
+      - name: Flutter build apk
+        run: flutter build apk --release --target-platform android-arm64
 
       - uses: actions/upload-artifact@v4
         with:
